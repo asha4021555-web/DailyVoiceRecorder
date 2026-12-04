@@ -54,13 +54,13 @@ class MainActivity : Activity() {
                 playerClock.text = "وقت التسجيل: " + recordingClock(f, pos)
                 playPause.text = if (p.isPlaying) "إيقاف مؤقت" else "استكمال"
             } catch (_: Exception) {}
-            handler.postDelayed(this, 400)
+            if (p?.isPlaying == true) handler.postDelayed(this, 1_000L)
         }
     }
     private val refresh = object : Runnable {
         override fun run() {
             updateStatus()
-            handler.postDelayed(this, 2500)
+            handler.postDelayed(this, 5_000L)
         }
     }
 
@@ -68,8 +68,6 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         buildScreen()
         requestNeededPermissions()
-        handler.post(refresh)
-        handler.post(playbackRefresh)
     }
 
     private fun buildScreen() {
@@ -105,6 +103,7 @@ class MainActivity : Activity() {
             setOnClickListener {
                 stopService(Intent(this@MainActivity, RecordingService::class.java).setAction(RecordingService.ACTION_STOP))
                 updateStatus()
+                renderFiles()
             }
         }
         val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
@@ -197,7 +196,6 @@ class MainActivity : Activity() {
         val active = RecordingService.isRecording
         status.text = if (active) "● التسجيل يعمل الآن" else "التسجيل متوقف"
         status.setTextColor(if (active) 0xFF16803C.toInt() else 0xFF555555.toInt())
-        if (!active) renderFiles()
     }
 
     private fun durationMs(file: File): Long {
@@ -300,9 +298,12 @@ class MainActivity : Activity() {
                 player = it; selectedFile = file; playerTitle.text = file.name
                 seek.max = it.duration.coerceAtLeast(1); seek.progress = 0
                 it.start(); playPause.text = "إيقاف مؤقت"
+                handler.removeCallbacks(playbackRefresh)
+                handler.post(playbackRefresh)
             }
             mp.setOnCompletionListener {
                 playPause.text = "استكمال"; it.seekTo(0); seek.progress = 0
+                handler.removeCallbacks(playbackRefresh)
             }
             mp.setOnErrorListener { badPlayer, _, _ ->
                 badPlayer.release()
@@ -317,7 +318,16 @@ class MainActivity : Activity() {
 
     private fun togglePlayback() {
         val p = player ?: return
-        try { if (p.isPlaying) p.pause() else p.start() } catch (_: Exception) {}
+        try {
+            if (p.isPlaying) {
+                p.pause()
+                handler.removeCallbacks(playbackRefresh)
+            } else {
+                p.start()
+                handler.removeCallbacks(playbackRefresh)
+                handler.post(playbackRefresh)
+            }
+        } catch (_: Exception) {}
     }
 
     private fun seekBy(delta: Int) {
@@ -328,6 +338,7 @@ class MainActivity : Activity() {
     private fun stopPlayback() {
         try { player?.stop() } catch (_: Exception) {}
         try { player?.release() } catch (_: Exception) {}
+        handler.removeCallbacks(playbackRefresh)
         player = null; selectedFile = null
         if (::playerTitle.isInitialized) playerTitle.text = "مشغل التسجيلات"
         if (::playerClock.isInitialized) playerClock.text = "وقت التسجيل: --:--:--"
@@ -345,6 +356,24 @@ class MainActivity : Activity() {
     private fun time(ms: Int): String {
         val seconds = (ms / 1000).coerceAtLeast(0)
         return String.format(Locale.getDefault(), "%02d:%02d:%02d", seconds / 3600, (seconds % 3600) / 60, seconds % 60)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updateStatus()
+        renderFiles()
+        handler.removeCallbacks(refresh)
+        handler.post(refresh)
+        if (player?.isPlaying == true) {
+            handler.removeCallbacks(playbackRefresh)
+            handler.post(playbackRefresh)
+        }
+    }
+
+    override fun onPause() {
+        handler.removeCallbacks(refresh)
+        handler.removeCallbacks(playbackRefresh)
+        super.onPause()
     }
 
     override fun onDestroy() {
