@@ -34,6 +34,13 @@ class RecordingService : Service() {
             handler.postDelayed(this, 10_000L)
         }
     }
+    private val cleanupTask = object : Runnable {
+        override fun run() {
+            if (!isRecording) return
+            cleanupOldFiles()
+            handler.postDelayed(this, CLEANUP_INTERVAL_MS)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -58,6 +65,7 @@ class RecordingService : Service() {
                     cleanupOldFiles()
                     startSegment()
                     handler.postDelayed(rotateTask, 10_000L)
+                    handler.postDelayed(cleanupTask, CLEANUP_INTERVAL_MS)
                 }
             }
         }
@@ -88,14 +96,17 @@ class RecordingService : Service() {
             r.setAudioChannels(1)
             r.setOutputFile(file.absolutePath)
             r.setOnErrorListener { _, _, _ ->
-                handler.post { stopCurrent(); if (isRecording) startSegment() }
+                handler.post {
+                    stopCurrent()
+                    if (isRecording) startSegment()
+                }
             }
             r.prepare()
             r.start()
             recorder = r
             currentFile = file
             startedAt = System.currentTimeMillis()
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             stopCurrent()
             stopRecording()
         }
@@ -104,9 +115,7 @@ class RecordingService : Service() {
     private fun stopCurrent() {
         val r = recorder ?: return
         recorder = null
-        try { r.stop() } catch (_: Exception) {
-            currentFile?.delete()
-        }
+        try { r.stop() } catch (_: Exception) { currentFile?.delete() }
         try { r.reset(); r.release() } catch (_: Exception) {}
         currentFile = null
     }
@@ -121,6 +130,7 @@ class RecordingService : Service() {
     private fun stopRecording() {
         isRecording = false
         handler.removeCallbacks(rotateTask)
+        handler.removeCallbacks(cleanupTask)
         stopCurrent()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -139,10 +149,12 @@ class RecordingService : Service() {
             else @Suppress("DEPRECATION") Notification.Builder(this)
         return builder
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("مسجل الصوت اليومي")
+            .setContentTitle("DayVoice")
             .setContentText("التسجيل الصوتي يعمل")
             .setContentIntent(open)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
             .setCategory(Notification.CATEGORY_SERVICE)
             .addAction(Notification.Action.Builder(null, "إيقاف", stop).build())
             .build()
@@ -153,9 +165,11 @@ class RecordingService : Service() {
             val channel = NotificationChannel(
                 CHANNEL_ID, "حالة التسجيل", NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "إشعار ثابت وهادئ أثناء التسجيل"
+                description = "إشعار صامت أثناء التسجيل"
                 setShowBadge(false)
-                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+                setSound(null, null)
+                enableVibration(false)
+                lockscreenVisibility = Notification.VISIBILITY_SECRET
             }
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
@@ -170,6 +184,7 @@ class RecordingService : Service() {
         private const val NOTIFICATION_ID = 101
         private const val SEGMENT_MS = 2 * 60 * 60 * 1000L
         private const val RETENTION_MS = 30L * 24 * 60 * 60 * 1000
+        private const val CLEANUP_INTERVAL_MS = 6L * 60 * 60 * 1000
         @Volatile var isRecording = false
             private set
     }
