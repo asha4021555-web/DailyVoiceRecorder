@@ -6,7 +6,9 @@
 
     <application
         android:allowBackup="false"
-        android:label="مسجل الصوت اليومي"
+        android:label="DayVoice"
+        android:icon="@drawable/ic_dayvoice"
+        android:roundIcon="@drawable/ic_dayvoice"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="false">
         <activity
