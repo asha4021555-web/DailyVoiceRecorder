@@ -7,12 +7,13 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
 import android.media.MediaRecorder
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.os.Environment
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -21,19 +22,34 @@ import java.util.Locale
 class RecordingService : Service() {
     private var recorder: MediaRecorder? = null
     private var currentFile: File? = null
+    private var recorderSessionId: Int = 0
     private val handler = Handler(Looper.getMainLooper())
+    private val audioManager by lazy { getSystemService(AudioManager::class.java) }
     private var startedAt = 0L
+    private var retryDelayMs = RETRY_INTERVAL_MS
+
+    private val retryTask = object : Runnable {
+        override fun run() {
+            if (!isRecording || recorder != null) return
+            if (hasExternalRecorder()) {
+                handler.postDelayed(this, RETRY_INTERVAL_MS)
+                return
+            }
+            startSegment()
+        }
+    }
+
     private val rotateTask = object : Runnable {
         override fun run() {
             if (!isRecording) return
-            val elapsed = System.currentTimeMillis() - startedAt
-            if (elapsed >= SEGMENT_MS) {
+            if (recorder != null && System.currentTimeMillis() - startedAt >= SEGMENT_MS) {
                 stopCurrent()
                 startSegment()
             }
             handler.postDelayed(this, 10_000L)
         }
     }
+
     private val cleanupTask = object : Runnable {
         override fun run() {
             if (!isRecording) return
@@ -42,9 +58,20 @@ class RecordingService : Service() {
         }
     }
 
+    private val audioCallback = if (Build.VERSION.SDK_INT >= 24) {
+        object : AudioManager.AudioRecordingCallback() {
+            override fun onRecordingConfigChanged(configs: MutableList<android.media.AudioRecordingConfiguration>?) {
+                handler.post { handleAudioAvailabilityChanged() }
+            }
+        }
+    } else null
+
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        if (Build.VERSION.SDK_INT >= 24) {
+            audioManager.registerAudioRecordingCallback(audioCallback, handler)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -62,6 +89,7 @@ class RecordingService : Service() {
                         startForeground(NOTIFICATION_ID, notification)
                     }
                     isRecording = true
+                    retryDelayMs = RETRY_INTERVAL_MS
                     cleanupOldFiles()
                     startSegment()
                     handler.postDelayed(rotateTask, 10_000L)
@@ -75,46 +103,100 @@ class RecordingService : Service() {
     private fun recordingsDir(): File =
         File(getExternalFilesDir(Environment.DIRECTORY_MUSIC), "DailyVoiceRecorder").apply { mkdirs() }
 
+    private fun hasExternalRecorder(): Boolean {
+        if (Build.VERSION.SDK_INT < 24) return false
+        return try {
+            audioManager.activeRecordingConfigurations.any { config ->
+                recorderSessionId == 0 || config.clientAudioSessionId != recorderSessionId
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun handleAudioAvailabilityChanged() {
+        if (!isRecording) return
+        if (Build.VERSION.SDK_INT >= 29 && recorder != null) {
+            val ownConfig = try {
+                audioManager.activeRecordingConfigurations.firstOrNull {
+                    it.clientAudioSessionId == recorderSessionId
+                }
+            } catch (_: Exception) { null }
+
+            if (ownConfig?.isClientSilenced == true || hasExternalRecorder()) {
+                stopCurrent()
+                scheduleRetry()
+                return
+            }
+        } else if (recorder == null && !hasExternalRecorder()) {
+            handler.removeCallbacks(retryTask)
+            startSegment()
+        }
+    }
+
+    private fun scheduleRetry() {
+        if (!isRecording) return
+        handler.removeCallbacks(retryTask)
+        handler.postDelayed(retryTask, retryDelayMs)
+        retryDelayMs = (retryDelayMs * 2).coerceAtMost(MAX_RETRY_DELAY_MS)
+    }
+
     private fun startSegment() {
+        if (!isRecording || recorder != null) return
+        if (hasExternalRecorder()) {
+            scheduleRetry()
+            return
+        }
+
+        var file: File? = null
+        var candidate: MediaRecorder? = null
         try {
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
             val useOpus = Build.VERSION.SDK_INT >= 29
-            val file = File(recordingsDir(), "Voice_$stamp." + if (useOpus) "ogg" else "m4a")
-            val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else @Suppress("DEPRECATION") MediaRecorder()
-            r.setAudioSource(MediaRecorder.AudioSource.MIC)
+            file = File(recordingsDir(), "Voice_$stamp." + if (useOpus) "ogg" else "m4a")
+            candidate = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else @Suppress("DEPRECATION") MediaRecorder()
+            candidate.setAudioSource(MediaRecorder.AudioSource.MIC)
             if (useOpus) {
-                r.setOutputFormat(MediaRecorder.OutputFormat.OGG)
-                r.setAudioEncoder(MediaRecorder.AudioEncoder.OPUS)
-                r.setAudioSamplingRate(16000)
-                r.setAudioEncodingBitRate(24000)
+                candidate.setOutputFormat(MediaRecorder.OutputFormat.OGG)
+                candidate.setAudioEncoder(MediaRecorder.AudioEncoder.OPUS)
+                candidate.setAudioSamplingRate(16000)
+                candidate.setAudioEncodingBitRate(24000)
             } else {
-                r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                r.setAudioSamplingRate(16000)
-                r.setAudioEncodingBitRate(32000)
+                candidate.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                candidate.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                candidate.setAudioSamplingRate(16000)
+                candidate.setAudioEncodingBitRate(32000)
             }
-            r.setAudioChannels(1)
-            r.setOutputFile(file.absolutePath)
-            r.setOnErrorListener { _, _, _ ->
+            candidate.setAudioChannels(1)
+            candidate.setOutputFile(file.absolutePath)
+            candidate.setOnErrorListener { _, _, _ ->
                 handler.post {
                     stopCurrent()
-                    if (isRecording) startSegment()
+                    scheduleRetry()
                 }
             }
-            r.prepare()
-            r.start()
-            recorder = r
+            candidate.prepare()
+            candidate.start()
+            recorder = candidate
             currentFile = file
+            recorderSessionId = candidate.audioSessionId
             startedAt = System.currentTimeMillis()
+            retryDelayMs = RETRY_INTERVAL_MS
+            handler.removeCallbacks(retryTask)
         } catch (_: Exception) {
-            stopCurrent()
-            stopRecording()
+            try { candidate?.release() } catch (_: Exception) {}
+            file?.delete()
+            recorder = null
+            currentFile = null
+            recorderSessionId = 0
+            scheduleRetry()
         }
     }
 
     private fun stopCurrent() {
         val r = recorder ?: return
         recorder = null
+        recorderSessionId = 0
         try { r.stop() } catch (_: Exception) { currentFile?.delete() }
         try { r.reset(); r.release() } catch (_: Exception) {}
         currentFile = null
@@ -131,9 +213,18 @@ class RecordingService : Service() {
         isRecording = false
         handler.removeCallbacks(rotateTask)
         handler.removeCallbacks(cleanupTask)
+        handler.removeCallbacks(retryTask)
         stopCurrent()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= 24) {
+            try { audioManager.unregisterAudioRecordingCallback(audioCallback) } catch (_: Exception) {}
+        }
+        handler.removeCallbacksAndMessages(null)
+        super.onDestroy()
     }
 
     private fun buildNotification(): Notification {
@@ -184,6 +275,8 @@ class RecordingService : Service() {
         private const val SEGMENT_MS = 2 * 60 * 60 * 1000L
         private const val RETENTION_MS = 30L * 24 * 60 * 60 * 1000
         private const val CLEANUP_INTERVAL_MS = 6L * 60 * 60 * 1000
+        private const val RETRY_INTERVAL_MS = 10_000L
+        private const val MAX_RETRY_DELAY_MS = 60_000L
         @Volatile var isRecording = false
             private set
     }
