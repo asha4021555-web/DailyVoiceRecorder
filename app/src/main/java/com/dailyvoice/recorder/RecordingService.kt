@@ -24,7 +24,9 @@ class RecordingService : Service() {
     private var currentFile: File? = null
     private val handler = Handler(Looper.getMainLooper())
     private val audioManager by lazy { getSystemService(AudioManager::class.java) }
-    private var startedAt = 0L
+    private var activeSegmentStartedAt = 0L
+    private var accumulatedActiveMs = 0L
+    private var isPausedForMicrophone = false
     private var retryDelayMs = RETRY_INTERVAL_MS
 
     private val retryTask = object : Runnable {
@@ -41,11 +43,21 @@ class RecordingService : Service() {
     private val rotateTask = object : Runnable {
         override fun run() {
             if (!isRecording) return
-            if (recorder != null && System.currentTimeMillis() - startedAt >= SEGMENT_MS) {
-                stopCurrent()
+            val r = recorder
+            if (r != null) {
+                if (microphoneIsBusy()) {
+                    pauseCurrentForMicrophone()
+                } else if (isPausedForMicrophone) {
+                    resumeCurrentAfterMicrophone()
+                } else if (activeElapsedMs() >= SEGMENT_MS) {
+                    stopCurrent()
+                    startSegment()
+                }
+            } else if (!isPhoneCallActive() && !hasExternalRecorder()) {
+                handler.removeCallbacks(retryTask)
                 startSegment()
             }
-            handler.postDelayed(this, 10_000L)
+            handler.postDelayed(this, 5_000L)
         }
     }
 
@@ -89,9 +101,11 @@ class RecordingService : Service() {
                     }
                     isRecording = true
                     retryDelayMs = RETRY_INTERVAL_MS
+                    accumulatedActiveMs = 0L
+                    isPausedForMicrophone = false
                     cleanupOldFiles()
                     startSegment()
-                    handler.postDelayed(rotateTask, 10_000L)
+                    handler.postDelayed(rotateTask, 5_000L)
                     handler.postDelayed(cleanupTask, CLEANUP_INTERVAL_MS)
                 }
             }
@@ -102,47 +116,82 @@ class RecordingService : Service() {
     private fun recordingsDir(): File =
         File(getExternalFilesDir(Environment.DIRECTORY_MUSIC), "DailyVoiceRecorder").apply { mkdirs() }
 
-    private fun isPhoneCallActive(): Boolean {
-        return try {
-            audioManager.mode == AudioManager.MODE_IN_CALL ||
-                audioManager.mode == AudioManager.MODE_IN_COMMUNICATION
-        } catch (_: Exception) { false }
-    }
+    private fun isPhoneCallActive(): Boolean = try {
+        audioManager.mode == AudioManager.MODE_IN_CALL ||
+            audioManager.mode == AudioManager.MODE_IN_COMMUNICATION
+    } catch (_: Exception) { false }
 
     private fun hasExternalRecorder(): Boolean {
         if (Build.VERSION.SDK_INT < 24) return false
         return try {
-            val activeCount = audioManager.activeRecordingConfigurations.size
-            if (recorder == null) activeCount > 0 else activeCount > 1
-        } catch (_: Exception) {
-            false
+            val count = audioManager.activeRecordingConfigurations.size
+            if (recorder == null) count > 0 else count > 1
+        } catch (_: Exception) { false }
+    }
+
+    private fun microphoneIsBusy(): Boolean {
+        if (isPhoneCallActive() || hasExternalRecorder()) return true
+        if (Build.VERSION.SDK_INT >= 29 && recorder != null) {
+            return try {
+                audioManager.activeRecordingConfigurations.any { it.isClientSilenced }
+            } catch (_: Exception) { false }
         }
+        return false
     }
 
     private fun handleAudioAvailabilityChanged() {
         if (!isRecording) return
         if (recorder != null) {
-            val configs = if (Build.VERSION.SDK_INT >= 24) {
-                try { audioManager.activeRecordingConfigurations }
-                catch (_: Exception) { emptyList() }
-            } else emptyList()
-
-            val silenced = Build.VERSION.SDK_INT >= 29 &&
-                configs.any { it.isClientSilenced }
-
-            if (silenced || hasExternalRecorder()) {
-                stopCurrent()
-                scheduleRetry()
-                return
-            }
+            if (microphoneIsBusy()) pauseCurrentForMicrophone()
+            else if (isPausedForMicrophone) resumeCurrentAfterMicrophone()
         } else if (!isPhoneCallActive() && !hasExternalRecorder()) {
             handler.removeCallbacks(retryTask)
             startSegment()
         }
     }
 
+    private fun activeElapsedMs(): Long {
+        val running = if (recorder != null && !isPausedForMicrophone && activeSegmentStartedAt > 0L)
+            System.currentTimeMillis() - activeSegmentStartedAt else 0L
+        return accumulatedActiveMs + running
+    }
+
+    private fun pauseCurrentForMicrophone() {
+        val r = recorder ?: return
+        if (isPausedForMicrophone) return
+        try {
+            r.pause()
+            if (activeSegmentStartedAt > 0L) {
+                accumulatedActiveMs += System.currentTimeMillis() - activeSegmentStartedAt
+            }
+            activeSegmentStartedAt = 0L
+            isPausedForMicrophone = true
+            handler.removeCallbacks(retryTask)
+        } catch (_: Exception) {
+            // Keep the same segment if pause is temporarily rejected; periodic audio checks retry.
+        }
+    }
+
+    private fun resumeCurrentAfterMicrophone() {
+        val r = recorder ?: return
+        if (!isPausedForMicrophone) return
+        if (activeElapsedMs() >= SEGMENT_MS) {
+            stopCurrent()
+            startSegment()
+            return
+        }
+        try {
+            r.resume()
+            isPausedForMicrophone = false
+            activeSegmentStartedAt = System.currentTimeMillis()
+            retryDelayMs = RETRY_INTERVAL_MS
+        } catch (_: Exception) {
+            // Leave the existing segment paused; the next audio callback/check retries resume.
+        }
+    }
+
     private fun scheduleRetry() {
-        if (!isRecording) return
+        if (!isRecording || recorder != null) return
         handler.removeCallbacks(retryTask)
         handler.postDelayed(retryTask, retryDelayMs)
         retryDelayMs = (retryDelayMs * 2).coerceAtMost(MAX_RETRY_DELAY_MS)
@@ -178,15 +227,17 @@ class RecordingService : Service() {
             candidate.setOutputFile(file.absolutePath)
             candidate.setOnErrorListener { _, _, _ ->
                 handler.post {
-                    stopCurrent()
-                    scheduleRetry()
+                    pauseCurrentForMicrophone()
+                    if (recorder == null) scheduleRetry()
                 }
             }
             candidate.prepare()
             candidate.start()
             recorder = candidate
             currentFile = file
-            startedAt = System.currentTimeMillis()
+            activeSegmentStartedAt = System.currentTimeMillis()
+            accumulatedActiveMs = 0L
+            isPausedForMicrophone = false
             retryDelayMs = RETRY_INTERVAL_MS
             handler.removeCallbacks(retryTask)
         } catch (_: Exception) {
@@ -194,17 +245,22 @@ class RecordingService : Service() {
             file?.delete()
             recorder = null
             currentFile = null
-                scheduleRetry()
+            activeSegmentStartedAt = 0L
+            isPausedForMicrophone = false
+            scheduleRetry()
         }
     }
 
     private fun stopCurrent() {
         val r = recorder ?: return
         recorder = null
-        try { r.stop() } catch (_: Exception) { currentFile?.delete() }
+        try { r.stop() } catch (_: Exception) {}
         try { r.reset(); r.release() } catch (_: Exception) {}
         val finishedFile = currentFile
         currentFile = null
+        activeSegmentStartedAt = 0L
+        accumulatedActiveMs = 0L
+        isPausedForMicrophone = false
         if (finishedFile != null && (!finishedFile.exists() || finishedFile.length() <= 0L)) {
             finishedFile.delete()
         }
