@@ -30,7 +30,7 @@ class RecordingService : Service() {
     private val retryTask = object : Runnable {
         override fun run() {
             if (!isRecording || recorder != null) return
-            if (hasExternalRecorder()) {
+            if (isPhoneCallActive() || hasExternalRecorder()) {
                 handler.postDelayed(this, RETRY_INTERVAL_MS)
                 return
             }
@@ -102,6 +102,13 @@ class RecordingService : Service() {
     private fun recordingsDir(): File =
         File(getExternalFilesDir(Environment.DIRECTORY_MUSIC), "DailyVoiceRecorder").apply { mkdirs() }
 
+    private fun isPhoneCallActive(): Boolean {
+        return try {
+            audioManager.mode == AudioManager.MODE_IN_CALL ||
+                audioManager.mode == AudioManager.MODE_IN_COMMUNICATION
+        } catch (_: Exception) { false }
+    }
+
     private fun hasExternalRecorder(): Boolean {
         if (Build.VERSION.SDK_INT < 24) return false
         return try {
@@ -128,7 +135,7 @@ class RecordingService : Service() {
                 scheduleRetry()
                 return
             }
-        } else if (!hasExternalRecorder()) {
+        } else if (!isPhoneCallActive() && !hasExternalRecorder()) {
             handler.removeCallbacks(retryTask)
             startSegment()
         }
@@ -143,7 +150,7 @@ class RecordingService : Service() {
 
     private fun startSegment() {
         if (!isRecording || recorder != null) return
-        if (hasExternalRecorder()) {
+        if (isPhoneCallActive() || hasExternalRecorder()) {
             scheduleRetry()
             return
         }
@@ -196,7 +203,11 @@ class RecordingService : Service() {
         recorder = null
         try { r.stop() } catch (_: Exception) { currentFile?.delete() }
         try { r.reset(); r.release() } catch (_: Exception) {}
+        val finishedFile = currentFile
         currentFile = null
+        if (finishedFile != null && (!finishedFile.exists() || finishedFile.length() <= 0L)) {
+            finishedFile.delete()
+        }
     }
 
     private fun cleanupOldFiles() {
