@@ -153,10 +153,19 @@ class MainActivity : Activity() {
             text = "حذف المحدد"
             setOnClickListener { deleteSelectedFiles() }
         }
+        val selectAll = Button(this).apply {
+            text = "تحديد الكل"
+            setOnClickListener {
+                selectedFiles.clear()
+                recordingsDir().listFiles()?.filter { it.isFile && it.length() > 0L }?.forEach { selectedFiles.add(it) }
+                renderFiles()
+            }
+        }
         val clearSelection = Button(this).apply {
             text = "إلغاء التحديد"
             setOnClickListener { selectedFiles.clear(); renderFiles() }
         }
+        bulkActions.addView(selectAll, LinearLayout.LayoutParams(0, -2, 1f))
         bulkActions.addView(deleteSelected, LinearLayout.LayoutParams(0, -2, 1f))
         bulkActions.addView(clearSelection, LinearLayout.LayoutParams(0, -2, 1f))
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
