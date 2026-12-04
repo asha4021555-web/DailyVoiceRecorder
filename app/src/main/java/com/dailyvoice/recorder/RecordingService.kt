@@ -105,7 +105,7 @@ class RecordingService : Service() {
                     isPausedForMicrophone = false
                     cleanupOldFiles()
                     startSegment()
-                    handler.postDelayed(rotateTask, 5_000L)
+                    handler.postDelayed(rotateTask, MONITOR_INTERVAL_MS)
                     handler.postDelayed(cleanupTask, CLEANUP_INTERVAL_MS)
                 }
             }
@@ -339,6 +339,7 @@ class RecordingService : Service() {
         private const val SEGMENT_MS = 2 * 60 * 60 * 1000L
         private const val RETENTION_MS = 30L * 24 * 60 * 60 * 1000
         private const val CLEANUP_INTERVAL_MS = 6L * 60 * 60 * 1000
+        private const val MONITOR_INTERVAL_MS = 15_000L
         private const val RETRY_INTERVAL_MS = 10_000L
         private const val MAX_RETRY_DELAY_MS = 60_000L
         @Volatile var isRecording = false
