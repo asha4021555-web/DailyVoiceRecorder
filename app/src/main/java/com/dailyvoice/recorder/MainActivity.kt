@@ -5,7 +5,9 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -13,10 +15,12 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
+import androidx.core.content.FileProvider
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -31,6 +35,8 @@ class MainActivity : Activity() {
     private lateinit var durationText: TextView
     private lateinit var seek: SeekBar
     private lateinit var playPause: Button
+    private lateinit var selectionInfo: TextView
+    private val selectedFiles = linkedSetOf<File>()
     private var player: MediaPlayer? = null
     private var selectedFile: File? = null
     private var userSeeking = false
@@ -39,21 +45,16 @@ class MainActivity : Activity() {
         override fun run() {
             val p = player
             val f = selectedFile
-            if (p != null && f != null) {
-                try {
-                    if (!userSeeking && p.isPlaying.not()) {
-                        // Keep the displayed position in sync while paused.
-                    }
-                    val pos = p.currentPosition
-                    val total = p.duration.coerceAtLeast(1)
-                    if (!userSeeking) seek.progress = pos
-                    elapsedText.text = time(pos)
-                    durationText.text = time(total)
-                    playerClock.text = "وقت التسجيل: " + recordingClock(f, pos)
-                    playPause.text = if (p.isPlaying) "إيقاف مؤقت" else "استكمال"
-                } catch (_: Exception) {}
-            }
-            handler.postDelayed(this, 500)
+            if (p != null && f != null) try {
+                val pos = p.currentPosition
+                val total = p.duration.coerceAtLeast(1)
+                if (!userSeeking) seek.progress = pos
+                elapsedText.text = time(pos)
+                durationText.text = time(total)
+                playerClock.text = "وقت التسجيل: " + recordingClock(f, pos)
+                playPause.text = if (p.isPlaying) "إيقاف مؤقت" else "استكمال"
+            } catch (_: Exception) {}
+            handler.postDelayed(this, 400)
         }
     }
     private val refresh = object : Runnable {
@@ -74,9 +75,9 @@ class MainActivity : Activity() {
     private fun buildScreen() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(22, 22, 22, 14)
+            setPadding(20, 18, 20, 12)
             layoutDirection = View.LAYOUT_DIRECTION_RTL
-            setBackgroundColor(0xFFF5F6F8.toInt())
+            setBackgroundColor(0xFFF3F5F8.toInt())
         }
         val title = TextView(this).apply {
             text = "DayVoice"
@@ -90,22 +91,17 @@ class MainActivity : Activity() {
             textSize = 14f
             gravity = Gravity.CENTER
             setTextColor(0xFF687386.toInt())
-            setPadding(0, 0, 0, 16)
+            setPadding(0, 0, 0, 14)
         }
         status = TextView(this).apply {
             textSize = 16f
             gravity = Gravity.CENTER
-            setPadding(8, 14, 8, 14)
+            setPadding(8, 13, 8, 13)
             setBackgroundColor(0xFFE8EDF4.toInt())
         }
-        val start = Button(this).apply {
-            text = "بدء التسجيل"
-            textSize = 16f
-            setOnClickListener { startRecording() }
-        }
+        val start = Button(this).apply { text = "بدء التسجيل"; setOnClickListener { startRecording() } }
         val stop = Button(this).apply {
             text = "إيقاف التسجيل"
-            textSize = 16f
             setOnClickListener {
                 stopService(Intent(this@MainActivity, RecordingService::class.java).setAction(RecordingService.ACTION_STOP))
                 updateStatus()
@@ -114,72 +110,60 @@ class MainActivity : Activity() {
         val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
         buttons.addView(start, LinearLayout.LayoutParams(0, -2, 1f))
         buttons.addView(stop, LinearLayout.LayoutParams(0, -2, 1f))
+
         val playerCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(14, 12, 14, 12)
             setBackgroundColor(0xFFFFFFFF.toInt())
         }
-        playerTitle = TextView(this).apply {
-            text = "مشغل التسجيلات"
-            textSize = 18f
-            setTextColor(0xFF17243A.toInt())
-        }
-        playerClock = TextView(this).apply {
-            text = "وقت التسجيل: --:--:--"
-            textSize = 14f
-            setTextColor(0xFF176B87.toInt())
-        }
+        playerTitle = TextView(this).apply { text = "مشغل التسجيلات"; textSize = 18f; setTextColor(0xFF17243A.toInt()) }
+        playerClock = TextView(this).apply { text = "وقت التسجيل: --:--:--"; textSize = 14f; setTextColor(0xFF176B87.toInt()) }
         seek = SeekBar(this).apply {
-            max = 1000
+            max = 1
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onStartTrackingTouch(bar: SeekBar?) { userSeeking = true }
                 override fun onStopTrackingTouch(bar: SeekBar?) {
-                    val p = player
-                    if (p != null) {
-                        val target = (bar?.progress ?: 0) * p.duration / 1000
-                        p.seekTo(target)
-                    }
+                    try { player?.seekTo((bar?.progress ?: 0).coerceIn(0, player?.duration ?: 0)) } catch (_: Exception) {}
                     userSeeking = false
                 }
                 override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {}
             })
         }
         val times = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        elapsedText = TextView(this).apply { text = "00:00"; textSize = 12f }
-        durationText = TextView(this).apply { text = "00:00"; textSize = 12f; gravity = Gravity.END }
+        elapsedText = TextView(this).apply { text = "00:00:00"; textSize = 12f }
+        durationText = TextView(this).apply { text = "00:00:00"; textSize = 12f; gravity = Gravity.END }
         times.addView(elapsedText, LinearLayout.LayoutParams(0, -2, 1f))
         times.addView(durationText, LinearLayout.LayoutParams(0, -2, 1f))
         val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
         val back = Button(this).apply { text = "−15 ثانية"; setOnClickListener { seekBy(-15000) } }
         playPause = Button(this).apply { text = "تشغيل / إيقاف"; setOnClickListener { togglePlayback() } }
         val forward = Button(this).apply { text = "+15 ثانية"; setOnClickListener { seekBy(15000) } }
-        controls.addView(back)
-        controls.addView(playPause)
-        controls.addView(forward)
-        playerCard.addView(playerTitle)
-        playerCard.addView(playerClock)
-        playerCard.addView(seek)
-        playerCard.addView(times)
-        playerCard.addView(controls)
-        val refreshButton = Button(this).apply {
-            text = "تحديث التسجيلات"
-            setOnClickListener { renderFiles() }
-        }
+        controls.addView(back); controls.addView(playPause); controls.addView(forward)
+        playerCard.addView(playerTitle); playerCard.addView(playerClock); playerCard.addView(seek)
+        playerCard.addView(times); playerCard.addView(controls)
+
         val heading = TextView(this).apply {
             text = "التسجيلات المحفوظة"
             textSize = 19f
             setTextColor(0xFF17243A.toInt())
-            setPadding(0, 14, 0, 8)
+            setPadding(0, 12, 0, 5)
         }
+        selectionInfo = TextView(this).apply { text = "اضغط على مربع التحديد لاختيار أكثر من تسجيل"; textSize = 13f; setTextColor(0xFF687386.toInt()) }
+        val bulkActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val deleteSelected = Button(this).apply {
+            text = "حذف المحدد"
+            setOnClickListener { deleteSelectedFiles() }
+        }
+        val clearSelection = Button(this).apply {
+            text = "إلغاء التحديد"
+            setOnClickListener { selectedFiles.clear(); renderFiles() }
+        }
+        bulkActions.addView(deleteSelected, LinearLayout.LayoutParams(0, -2, 1f))
+        bulkActions.addView(clearSelection, LinearLayout.LayoutParams(0, -2, 1f))
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val scroll = ScrollView(this).apply { addView(list) }
-        root.addView(title)
-        root.addView(subtitle)
-        root.addView(status)
-        root.addView(buttons)
-        root.addView(playerCard)
-        root.addView(refreshButton)
-        root.addView(heading)
+        root.addView(title); root.addView(subtitle); root.addView(status); root.addView(buttons)
+        root.addView(playerCard); root.addView(heading); root.addView(selectionInfo); root.addView(bulkActions)
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
         renderFiles()
@@ -194,8 +178,7 @@ class MainActivity : Activity() {
 
     private fun startRecording() {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestNeededPermissions()
-            return
+            requestNeededPermissions(); return
         }
         val intent = Intent(this, RecordingService::class.java).setAction(RecordingService.ACTION_START)
         try {
@@ -208,8 +191,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun recordingsDir(): File =
-        File(getExternalFilesDir(android.os.Environment.DIRECTORY_MUSIC), "DailyVoiceRecorder")
+    private fun recordingsDir() = File(getExternalFilesDir(android.os.Environment.DIRECTORY_MUSIC), "DailyVoiceRecorder")
 
     private fun updateStatus() {
         val active = RecordingService.isRecording
@@ -218,56 +200,94 @@ class MainActivity : Activity() {
         if (!active) renderFiles()
     }
 
+    private fun durationMs(file: File): Long {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } catch (_: Exception) { 0L } finally { try { retriever.release() } catch (_: Exception) {} }
+    }
+
     private fun renderFiles() {
         if (!::list.isInitialized) return
         list.removeAllViews()
-        val files = recordingsDir().listFiles()?.filter { it.isFile && it.length() > 0L }
-            ?.sortedByDescending { it.lastModified() } ?: emptyList()
+        val files = recordingsDir().listFiles()?.filter { it.isFile && it.length() > 0L }?.sortedByDescending { it.lastModified() } ?: emptyList()
+        selectedFiles.retainAll(files.toSet())
+        selectionInfo.text = "تم تحديد ${selectedFiles.size} تسجيل"
         if (files.isEmpty()) {
-            list.addView(TextView(this).apply {
-                text = "لا توجد تسجيلات حتى الآن"
-                textSize = 15f
-                setPadding(8, 12, 8, 12)
-            })
+            list.addView(TextView(this).apply { text = "لا توجد تسجيلات حتى الآن"; textSize = 15f; setPadding(8, 12, 8, 12) })
             return
         }
         val fmt = SimpleDateFormat("yyyy/MM/dd  hh:mm a", Locale.getDefault())
         files.forEach { file ->
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(8, 10, 8, 10)
-                setBackgroundColor(0xFFFFFFFF.toInt())
+            val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(8, 8, 8, 8); setBackgroundColor(0xFFFFFFFF.toInt()) }
+            val info = TextView(this).apply {
+                text = fmt.format(Date(file.lastModified())) + "   •   " + time(durationMs(file).toInt()) +
+                    "   •   " + String.format(Locale.getDefault(), "%.1f MB", file.length() / 1048576.0)
+                textSize = 14f; setTextColor(0xFF263348.toInt())
             }
-            val name = TextView(this).apply {
-                text = fmt.format(Date(file.lastModified())) + "   •   " +
-                    String.format(Locale.getDefault(), "%.1f MB", file.length() / 1048576.0)
-                textSize = 15f
-                setTextColor(0xFF263348.toInt())
-            }
-            val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            val play = Button(this).apply {
-                text = "فتح في المشغل"
-                setOnClickListener { playFile(file) }
-            }
-            val delete = Button(this).apply {
-                text = "حذف"
-                setOnClickListener {
-                    AlertDialog.Builder(this@MainActivity).setMessage("هل تريد حذف هذا التسجيل نهائيًا؟")
-                        .setNegativeButton("إلغاء", null)
-                        .setPositiveButton("حذف") { _, _ ->
-                            if (selectedFile == file) stopPlayback()
-                            file.delete()
-                            renderFiles()
-                        }.show()
+            val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            val check = CheckBox(this).apply {
+                text = "تحديد"
+                isChecked = selectedFiles.contains(file)
+                setOnCheckedChangeListener { _, checked ->
+                    if (checked) selectedFiles.add(file) else selectedFiles.remove(file)
+                    selectionInfo.text = "تم تحديد ${selectedFiles.size} تسجيل"
                 }
             }
-            actions.addView(play)
-            actions.addView(delete)
-            row.addView(name)
-            row.addView(actions)
-            list.addView(row)
-            list.addView(View(this).apply { setBackgroundColor(0xFFE0E4EA.toInt()) },
-                LinearLayout.LayoutParams(-1, 1))
+            val play = Button(this).apply { text = "تشغيل"; setOnClickListener { playFile(file) } }
+            val share = Button(this).apply { text = "مشاركة"; setOnClickListener { confirmShare(file) } }
+            val delete = Button(this).apply { text = "حذف"; setOnClickListener { confirmDelete(file) } }
+            actions.addView(check); actions.addView(play); actions.addView(share); actions.addView(delete)
+            row.addView(info); row.addView(actions); list.addView(row)
+            list.addView(View(this).apply { setBackgroundColor(0xFFE0E4EA.toInt()) }, LinearLayout.LayoutParams(-1, 1))
+        }
+    }
+
+    private fun confirmDelete(file: File) {
+        AlertDialog.Builder(this).setMessage("حذف التسجيل نهائيًا؟")
+            .setNegativeButton("إلغاء", null).setPositiveButton("حذف") { _, _ ->
+                if (selectedFile == file) stopPlayback()
+                file.delete(); selectedFiles.remove(file); renderFiles()
+            }.show()
+    }
+
+    private fun deleteSelectedFiles() {
+        val files = selectedFiles.toList()
+        if (files.isEmpty()) {
+            AlertDialog.Builder(this).setMessage("حدد تسجيلًا واحدًا على الأقل أولًا").setPositiveButton("حسنًا", null).show()
+            return
+        }
+        AlertDialog.Builder(this).setMessage("سيتم حذف ${files.size} تسجيلات نهائيًا. هل تريد المتابعة؟")
+            .setNegativeButton("إلغاء", null).setPositiveButton("حذف") { _, _ ->
+                files.forEach { file ->
+                    if (selectedFile == file) stopPlayback()
+                    file.delete()
+                }
+                selectedFiles.clear(); renderFiles()
+            }.show()
+    }
+
+    private fun confirmShare(file: File) {
+        val size = String.format(Locale.getDefault(), "%.2f MB", file.length() / 1048576.0)
+        val duration = time(durationMs(file).toInt())
+        AlertDialog.Builder(this).setTitle("مشاركة التسجيل")
+            .setMessage("المدة: $duration\nالحجم: $size\n\nاختَر التطبيق الذي تريد الإرسال إليه.")
+            .setNegativeButton("إلغاء", null).setPositiveButton("مشاركة") { _, _ -> shareFile(file) }.show()
+    }
+
+    private fun shareFile(file: File) {
+        try {
+            val uri: Uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = when (file.extension.lowercase(Locale.ROOT)) { "ogg" -> "audio/ogg"; else -> "audio/mp4" }
+                putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = android.content.ClipData.newUri(contentResolver, file.name, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(send, "مشاركة التسجيل"))
+        } catch (e: Exception) {
+            AlertDialog.Builder(this).setMessage("تعذرت مشاركة الملف: ${e.localizedMessage}").setPositiveButton("حسنًا", null).show()
         }
     }
 
@@ -277,36 +297,27 @@ class MainActivity : Activity() {
             val mp = MediaPlayer()
             mp.setDataSource(file.absolutePath)
             mp.setOnPreparedListener {
-                player = it
-                selectedFile = file
-                playerTitle.text = file.name
-                seek.max = it.duration.coerceAtLeast(1)
-                seek.progress = 0
-                it.start()
-                playPause.text = "إيقاف مؤقت"
+                player = it; selectedFile = file; playerTitle.text = file.name
+                seek.max = it.duration.coerceAtLeast(1); seek.progress = 0
+                it.start(); playPause.text = "إيقاف مؤقت"
             }
             mp.setOnCompletionListener {
-                playPause.text = "استكمال"
-                it.seekTo(0)
-                seek.progress = 0
+                playPause.text = "استكمال"; it.seekTo(0); seek.progress = 0
             }
-            mp.setOnErrorListener { mpError, _, _ ->
-                mpError.release()
-                if (player === mpError) player = null
+            mp.setOnErrorListener { badPlayer, _, _ ->
+                badPlayer.release()
+                if (player === badPlayer) player = null
                 true
             }
             mp.prepareAsync()
         } catch (e: Exception) {
-            AlertDialog.Builder(this).setMessage("تعذر تشغيل الملف: ${e.localizedMessage}")
-                .setPositiveButton("حسنًا", null).show()
+            AlertDialog.Builder(this).setMessage("تعذر تشغيل الملف: ${e.localizedMessage}").setPositiveButton("حسنًا", null).show()
         }
     }
 
     private fun togglePlayback() {
         val p = player ?: return
-        try {
-            if (p.isPlaying) p.pause() else p.start()
-        } catch (_: Exception) {}
+        try { if (p.isPlaying) p.pause() else p.start() } catch (_: Exception) {}
     }
 
     private fun seekBy(delta: Int) {
@@ -317,17 +328,15 @@ class MainActivity : Activity() {
     private fun stopPlayback() {
         try { player?.stop() } catch (_: Exception) {}
         try { player?.release() } catch (_: Exception) {}
-        player = null
-        selectedFile = null
+        player = null; selectedFile = null
         if (::playerTitle.isInitialized) playerTitle.text = "مشغل التسجيلات"
         if (::playerClock.isInitialized) playerClock.text = "وقت التسجيل: --:--:--"
-        if (::seek.isInitialized) seek.progress = 0
+        if (::seek.isInitialized) { seek.progress = 0; seek.max = 1 }
         if (::playPause.isInitialized) playPause.text = "تشغيل / إيقاف"
     }
 
     private fun recordingClock(file: File, positionMs: Int): String {
-        val matcher = Regex("Voice_(\\d{8}_\\d{6})").find(file.name)
-        val start = matcher?.groupValues?.getOrNull(1)?.let {
+        val start = Regex("Voice_(\\d{8}_\\d{6})").find(file.name)?.groupValues?.getOrNull(1)?.let {
             try { SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).parse(it)?.time } catch (_: Exception) { null }
         } ?: file.lastModified()
         return SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(start + positionMs))
@@ -339,9 +348,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        handler.removeCallbacks(refresh)
-        handler.removeCallbacks(playbackRefresh)
-        stopPlayback()
+        handler.removeCallbacks(refresh); handler.removeCallbacks(playbackRefresh); stopPlayback()
         super.onDestroy()
     }
 }
