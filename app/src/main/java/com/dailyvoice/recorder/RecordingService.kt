@@ -188,8 +188,7 @@ class RecordingService : Service() {
             file?.delete()
             recorder = null
             currentFile = null
-            recorderSessionId = 0
-            scheduleRetry()
+                scheduleRetry()
         }
     }
 
