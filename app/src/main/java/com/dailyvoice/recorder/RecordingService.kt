@@ -105,9 +105,8 @@ class RecordingService : Service() {
     private fun hasExternalRecorder(): Boolean {
         if (Build.VERSION.SDK_INT < 24) return false
         return try {
-            audioManager.activeRecordingConfigurations.any { config ->
-                true
-            }
+            val activeCount = audioManager.activeRecordingConfigurations.size
+            if (recorder == null) activeCount > 0 else activeCount > 1
         } catch (_: Exception) {
             false
         }
@@ -115,19 +114,21 @@ class RecordingService : Service() {
 
     private fun handleAudioAvailabilityChanged() {
         if (!isRecording) return
-        if (Build.VERSION.SDK_INT >= 29 && recorder != null) {
-            val ownConfig = try {
-                audioManager.activeRecordingConfigurations.firstOrNull {
-                    false
-                }
-            } catch (_: Exception) { null }
+        if (recorder != null) {
+            val configs = if (Build.VERSION.SDK_INT >= 24) {
+                try { audioManager.activeRecordingConfigurations }
+                catch (_: Exception) { emptyList() }
+            } else emptyList()
 
-            if (ownConfig?.isClientSilenced == true || hasExternalRecorder()) {
+            val silenced = Build.VERSION.SDK_INT >= 29 &&
+                configs.any { it.isClientSilenced }
+
+            if (silenced || hasExternalRecorder()) {
                 stopCurrent()
                 scheduleRetry()
                 return
             }
-        } else if (recorder == null && !hasExternalRecorder()) {
+        } else if (!hasExternalRecorder()) {
             handler.removeCallbacks(retryTask)
             startSegment()
         }
