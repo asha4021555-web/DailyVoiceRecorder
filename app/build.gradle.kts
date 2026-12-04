@@ -7,6 +7,15 @@ android {
     namespace = "com.dailyvoice.recorder"
     compileSdk = 35
 
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
     defaultConfig {
         applicationId = "com.dailyvoice.recorder"
         minSdk = 26
