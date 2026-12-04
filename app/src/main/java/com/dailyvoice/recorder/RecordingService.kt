@@ -22,7 +22,6 @@ import java.util.Locale
 class RecordingService : Service() {
     private var recorder: MediaRecorder? = null
     private var currentFile: File? = null
-    private var recorderSessionId: Int = 0
     private val handler = Handler(Looper.getMainLooper())
     private val audioManager by lazy { getSystemService(AudioManager::class.java) }
     private var startedAt = 0L
@@ -107,7 +106,7 @@ class RecordingService : Service() {
         if (Build.VERSION.SDK_INT < 24) return false
         return try {
             audioManager.activeRecordingConfigurations.any { config ->
-                recorderSessionId == 0 || config.clientAudioSessionId != recorderSessionId
+                true
             }
         } catch (_: Exception) {
             false
@@ -119,7 +118,7 @@ class RecordingService : Service() {
         if (Build.VERSION.SDK_INT >= 29 && recorder != null) {
             val ownConfig = try {
                 audioManager.activeRecordingConfigurations.firstOrNull {
-                    it.clientAudioSessionId == recorderSessionId
+                    false
                 }
             } catch (_: Exception) { null }
 
@@ -179,7 +178,6 @@ class RecordingService : Service() {
             candidate.start()
             recorder = candidate
             currentFile = file
-            recorderSessionId = candidate.audioSessionId
             startedAt = System.currentTimeMillis()
             retryDelayMs = RETRY_INTERVAL_MS
             handler.removeCallbacks(retryTask)
@@ -195,7 +193,6 @@ class RecordingService : Service() {
     private fun stopCurrent() {
         val r = recorder ?: return
         recorder = null
-        recorderSessionId = 0
         try { r.stop() } catch (_: Exception) { currentFile?.delete() }
         try { r.reset(); r.release() } catch (_: Exception) {}
         currentFile = null
