@@ -70,7 +70,7 @@ class RecordingService : Service() {
         super.onCreate()
         createNotificationChannel()
         if (Build.VERSION.SDK_INT >= 24) {
-            audioManager.registerAudioRecordingCallback(audioCallback, handler)
+            audioCallback?.let { audioManager.registerAudioRecordingCallback(it, handler) }
         }
     }
 
@@ -221,7 +221,7 @@ class RecordingService : Service() {
 
     override fun onDestroy() {
         if (Build.VERSION.SDK_INT >= 24) {
-            try { audioManager.unregisterAudioRecordingCallback(audioCallback) } catch (_: Exception) {}
+            try { audioCallback?.let { audioManager.unregisterAudioRecordingCallback(it) } } catch (_: Exception) {}
         }
         handler.removeCallbacksAndMessages(null)
         super.onDestroy()
