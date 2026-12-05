@@ -25,6 +25,8 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.ConcurrentHashMap
 
 class MainActivity : Activity() {
     private lateinit var status: TextView
@@ -41,6 +43,8 @@ class MainActivity : Activity() {
     private var selectedFile: File? = null
     private var userSeeking = false
     private val handler = Handler(Looper.getMainLooper())
+    private val metadataExecutor = Executors.newSingleThreadExecutor()
+    private val durationCache = ConcurrentHashMap<String, Long>()
     private val playbackRefresh = object : Runnable {
         override fun run() {
             val p = player
@@ -229,9 +233,22 @@ class MainActivity : Activity() {
         files.forEach { file ->
             val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(8, 8, 8, 8); setBackgroundColor(0xFFFFFFFF.toInt()) }
             val info = TextView(this).apply {
-                text = fmt.format(Date(file.lastModified())) + "   •   " + time(durationMs(file).toInt()) +
+                text = fmt.format(Date(file.lastModified())) + "   •   " +
+                    (durationCache[file.absolutePath]?.let { time(it.toInt()) } ?: "جارٍ حساب المدة") +
                     "   •   " + String.format(Locale.getDefault(), "%.1f MB", file.length() / 1048576.0)
                 textSize = 14f; setTextColor(0xFF263348.toInt())
+            }
+            if (!durationCache.containsKey(file.absolutePath)) {
+                metadataExecutor.execute {
+                    val duration = durationMs(file)
+                    durationCache[file.absolutePath] = duration
+                    handler.post {
+                        if (info.isAttachedToWindow && file.exists()) {
+                            info.text = fmt.format(Date(file.lastModified())) + "   •   " + time(duration.toInt()) +
+                                "   •   " + String.format(Locale.getDefault(), "%.1f MB", file.length() / 1048576.0)
+                        }
+                    }
+                }
             }
             val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
             val check = CheckBox(this).apply {
@@ -277,10 +294,19 @@ class MainActivity : Activity() {
 
     private fun confirmShare(file: File) {
         val size = String.format(Locale.getDefault(), "%.2f MB", file.length() / 1048576.0)
-        val duration = time(durationMs(file).toInt())
-        AlertDialog.Builder(this).setTitle("مشاركة التسجيل")
-            .setMessage("المدة: $duration\nالحجم: $size\n\nاختَر التطبيق الذي تريد الإرسال إليه.")
-            .setNegativeButton("إلغاء", null).setPositiveButton("مشاركة") { _, _ -> shareFile(file) }.show()
+        val cached = durationCache[file.absolutePath]
+        val dialog = AlertDialog.Builder(this).setTitle("مشاركة التسجيل")
+            .setMessage("المدة: " + (cached?.let { time(it.toInt()) } ?: "جارٍ حساب المدة") +
+                "\nالحجم: $size\n\nاختَر التطبيق الذي تريد الإرسال إليه.")
+            .setNegativeButton("إلغاء", null).setPositiveButton("مشاركة") { _, _ -> shareFile(file) }.create()
+        dialog.show()
+        if (cached == null) metadataExecutor.execute {
+            val duration = durationMs(file)
+            durationCache[file.absolutePath] = duration
+            handler.post {
+                if (dialog.isShowing) dialog.setMessage("المدة: ${time(duration.toInt())}\nالحجم: $size\n\nاختَر التطبيق الذي تريد الإرسال إليه.")
+            }
+        }
     }
 
     private fun shareFile(file: File) {
@@ -387,6 +413,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         handler.removeCallbacks(refresh); handler.removeCallbacks(playbackRefresh); stopPlayback()
+        metadataExecutor.shutdownNow()
         super.onDestroy()
     }
 }
