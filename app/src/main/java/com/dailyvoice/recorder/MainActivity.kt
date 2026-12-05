@@ -2,6 +2,8 @@ package com.dailyvoice.recorder
 
 import android.Manifest
 import android.app.Activity
+import android.app.TimePickerDialog
+import android.app.AlarmManager
 import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -38,6 +40,11 @@ class MainActivity : Activity() {
     private lateinit var seek: SeekBar
     private lateinit var playPause: Button
     private lateinit var selectionInfo: TextView
+    private lateinit var scheduleSummary: TextView
+    private lateinit var startScheduleCheck: CheckBox
+    private lateinit var stopScheduleCheck: CheckBox
+    private var startMinute = 420
+    private var stopMinute = 1380
     private val selectedFiles = linkedSetOf<File>()
     private var player: MediaPlayer? = null
     private var selectedFile: File? = null
@@ -71,7 +78,9 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildScreen()
+        loadScheduleSettings()
         requestNeededPermissions()
+        if (intent?.action == ACTION_START_FROM_SCHEDULE) startRecording()
     }
 
     private fun buildScreen() {
@@ -113,6 +122,37 @@ class MainActivity : Activity() {
         val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
         buttons.addView(start, LinearLayout.LayoutParams(0, -2, 1f))
         buttons.addView(stop, LinearLayout.LayoutParams(0, -2, 1f))
+
+
+        val scheduleCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(12, 10, 12, 10)
+            setBackgroundColor(0xFFFFFFFF.toInt())
+        }
+        val scheduleTitle = TextView(this).apply {
+            text = "الجدولة اليومية"
+            textSize = 18f
+            setTextColor(0xFF17243A.toInt())
+        }
+        scheduleSummary = TextView(this).apply {
+            textSize = 13f
+            setTextColor(0xFF687386.toInt())
+            setPadding(0, 4, 0, 4)
+        }
+        startScheduleCheck = CheckBox(this).apply { text = "بدء التسجيل تلقائيًا" }
+        stopScheduleCheck = CheckBox(this).apply { text = "إيقاف التسجيل تلقائيًا" }
+        val scheduleTimes = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val startTimeButton = Button(this).apply { text = "موعد البدء"; setOnClickListener { chooseScheduleTime(true) } }
+        val stopTimeButton = Button(this).apply { text = "موعد الإيقاف"; setOnClickListener { chooseScheduleTime(false) } }
+        scheduleTimes.addView(startTimeButton, LinearLayout.LayoutParams(0, -2, 1f))
+        scheduleTimes.addView(stopTimeButton, LinearLayout.LayoutParams(0, -2, 1f))
+        val saveSchedule = Button(this).apply { text = "حفظ الجدولة"; setOnClickListener { saveScheduleSettings() } }
+        scheduleCard.addView(scheduleTitle)
+        scheduleCard.addView(scheduleSummary)
+        scheduleCard.addView(startScheduleCheck)
+        scheduleCard.addView(stopScheduleCheck)
+        scheduleCard.addView(scheduleTimes)
+        scheduleCard.addView(saveSchedule)
 
         val playerCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -175,10 +215,63 @@ class MainActivity : Activity() {
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val scroll = ScrollView(this).apply { addView(list) }
         root.addView(title); root.addView(subtitle); root.addView(status); root.addView(buttons)
-        root.addView(playerCard); root.addView(heading); root.addView(selectionInfo); root.addView(bulkActions)
+        root.addView(scheduleCard); root.addView(playerCard); root.addView(heading); root.addView(selectionInfo); root.addView(bulkActions)
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
         renderFiles()
+    }
+
+
+    private fun loadScheduleSettings() {
+        val prefs = getSharedPreferences("daily_schedule", MODE_PRIVATE)
+        startMinute = prefs.getInt("start_minute", 420)
+        stopMinute = prefs.getInt("stop_minute", 1380)
+        startScheduleCheck.isChecked = prefs.getBoolean("start_enabled", false)
+        stopScheduleCheck.isChecked = prefs.getBoolean("stop_enabled", false)
+        updateScheduleSummary()
+    }
+
+    private fun updateScheduleSummary() {
+        val start = String.format(Locale.getDefault(), "%02d:%02d", startMinute / 60, startMinute % 60)
+        val stop = String.format(Locale.getDefault(), "%02d:%02d", stopMinute / 60, stopMinute % 60)
+        scheduleSummary.text = "البدء: " + (if (startScheduleCheck.isChecked) start else "غير مفعّل") +
+            "   •   الإيقاف: " + (if (stopScheduleCheck.isChecked) stop else "غير مفعّل")
+    }
+
+    private fun chooseScheduleTime(isStart: Boolean) {
+        val value = if (isStart) startMinute else stopMinute
+        TimePickerDialog(this, { _, hour, minute ->
+            if (isStart) startMinute = hour * 60 + minute else stopMinute = hour * 60 + minute
+            updateScheduleSummary()
+        }, value / 60, value % 60, true).show()
+    }
+
+    private fun saveScheduleSettings() {
+        getSharedPreferences("daily_schedule", MODE_PRIVATE).edit()
+            .putBoolean("start_enabled", startScheduleCheck.isChecked)
+            .putBoolean("stop_enabled", stopScheduleCheck.isChecked)
+            .putInt("start_minute", startMinute)
+            .putInt("stop_minute", stopMinute).apply()
+        AlarmSchedule.scheduleAll(this)
+        updateScheduleSummary()
+        val alarms = getSystemService(AlarmManager::class.java)
+        if (Build.VERSION.SDK_INT >= 31 && !alarms.canScheduleExactAlarms()) {
+            AlertDialog.Builder(this).setTitle("السماح بالجدولة الدقيقة")
+                .setMessage("فعّل صلاحية المنبهات والتذكيرات لـ DayVoice حتى تعمل المواعيد بأقرب وقت محدد. بدونها قد تتأخر المواعيد.")
+                .setNegativeButton("لاحقًا", null)
+                .setPositiveButton("فتح الإعدادات") { _, _ ->
+                    try { startActivity(Intent(android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, android.net.Uri.parse("package:$packageName"))) } catch (_: Exception) {}
+                }.show()
+        } else {
+            AlertDialog.Builder(this).setMessage("تم حفظ مواعيد الجدولة اليومية.")
+                .setPositiveButton("حسنًا", null).show()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent?.action == ACTION_START_FROM_SCHEDULE) startRecording()
     }
 
     private fun requestNeededPermissions() {
@@ -415,5 +508,8 @@ class MainActivity : Activity() {
         handler.removeCallbacks(refresh); handler.removeCallbacks(playbackRefresh); stopPlayback()
         metadataExecutor.shutdownNow()
         super.onDestroy()
+    }
+    companion object {
+        const val ACTION_START_FROM_SCHEDULE = "com.dailyvoice.recorder.START_FROM_SCHEDULE"
     }
 }
