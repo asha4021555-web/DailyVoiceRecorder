@@ -214,13 +214,28 @@ class MainActivity : Activity() {
         bulkActions.addView(clearSelection, LinearLayout.LayoutParams(0, -2, 1f))
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val scroll = ScrollView(this).apply { addView(list) }
-        root.addView(title); root.addView(subtitle); root.addView(status); root.addView(buttons)
+        val about = Button(this).apply {
+            text = "حول"
+            setOnClickListener { showAbout() }
+        }
+        root.addView(title); root.addView(subtitle); root.addView(about); root.addView(status); root.addView(buttons)
         root.addView(scheduleCard); root.addView(playerCard); root.addView(heading); root.addView(selectionInfo); root.addView(bulkActions)
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
         renderFiles()
     }
 
+
+    private fun showAbout() {
+        val versionName = try {
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "غير معروف"
+        } catch (_: Exception) { "غير معروف" }
+        AlertDialog.Builder(this)
+            .setTitle("حول DayVoice")
+            .setMessage("DayVoice\nتسجيل صوت يومك بالكامل\n\nالإصدار: $versionName")
+            .setPositiveButton("حسنًا", null)
+            .show()
+    }
 
     private fun loadScheduleSettings() {
         val prefs = getSharedPreferences("daily_schedule", MODE_PRIVATE)
