@@ -1,6 +1,15 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+}
+
+val releaseSigningProperties = Properties().apply {
+    val propertiesFile = file("signing.properties")
+    if (propertiesFile.exists()) {
+        propertiesFile.inputStream().use { load(it) }
+    }
 }
 
 android {
@@ -9,10 +18,10 @@ android {
 
     signingConfigs {
         create("release") {
-            storeFile = file(System.getenv("ANDROID_KEYSTORE_FILE") ?: "dayvoice-release.jks")
-            storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: ""
-            keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "dayvoice_release"
-            keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: ""
+            storeFile = file("dayvoice-release.jks")
+            storePassword = releaseSigningProperties.getProperty("storePassword", "")
+            keyAlias = releaseSigningProperties.getProperty("keyAlias", "")
+            keyPassword = releaseSigningProperties.getProperty("keyPassword", "")
         }
     }
 
