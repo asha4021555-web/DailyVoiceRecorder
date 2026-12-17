@@ -26,19 +26,23 @@ jobs:
         with:
           gradle-version: "8.9"
 
-      - name: Restore permanent signing key
+      - name: Restore permanent signing bundle
         env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_SIGNING_BUNDLE: ${{ secrets.ANDROID_SIGNING_BUNDLE }}
         run: |
-          test -n "$ANDROID_KEYSTORE_BASE64" || (echo "Missing GitHub secret: ANDROID_KEYSTORE_BASE64" && exit 1)
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > app/dayvoice-release.jks
+          set -euo pipefail
+          test -n "${ANDROID_SIGNING_BUNDLE:-}" || (echo "::error::Missing GitHub secret: ANDROID_SIGNING_BUNDLE" && exit 1)
+          printf '%s' "$ANDROID_SIGNING_BUNDLE" | base64 --decode > "$RUNNER_TEMP/dayvoice-signing.zip"
+          mkdir -p "$RUNNER_TEMP/dayvoice-signing"
+          unzip -q "$RUNNER_TEMP/dayvoice-signing.zip" -d "$RUNNER_TEMP/dayvoice-signing"
+          KEYSTORE="$(find "$RUNNER_TEMP/dayvoice-signing" -type f -name 'upload-keystore.jks' -print -quit)"
+          PROPERTIES="$(find "$RUNNER_TEMP/dayvoice-signing" -type f -name 'signing.properties' -print -quit)"
+          test -n "$KEYSTORE" && test -s "$KEYSTORE"
+          test -n "$PROPERTIES" && test -s "$PROPERTIES"
+          cp "$KEYSTORE" app/dayvoice-release.jks
+          cp "$PROPERTIES" app/signing.properties
 
       - name: Build signed Release APK
-        env:
-          ANDROID_KEYSTORE_FILE: app/dayvoice-release.jks
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle assembleRelease
 
       - name: Upload signed APK
